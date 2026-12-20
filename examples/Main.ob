@@ -1,0 +1,36 @@
+MODULE Main;
+IMPORT D := DateTime, Bytes;
+
+PROCEDURE Put(VAR dst: ARRAY OF BYTE; text: ARRAY OF CHAR): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := 0; WHILE text[i] # 0X DO dst[i] := ORD(text[i]); INC(i) END
+RETURN i END Put;
+
+PROCEDURE main(): INTEGER;
+VAR stamp, saved: D.OffsetDateTime; part: Bytes.Range; text: ARRAY 32 OF CHAR;
+    input, output: ARRAY 40 OF BYTE; small: ARRAY 19 OF BYTE;
+    n, at, seconds, nanos, savedSeconds, savedNanos, i: INTEGER;
+BEGIN
+  text := "2024-03-01T00:15:00+01:00"; n := Put(input, text);
+  part.start := 0; part.count := n;
+  ASSERT(D.Parse(input, part, stamp, at) = D.Ok);
+  ASSERT((at = -1) & (D.ToUnix(stamp, savedSeconds, savedNanos) = D.Ok));
+  saved := stamp;
+  FOR i := 0 TO LEN(small)-1 DO small[i] := 77 END;
+  ASSERT(D.Format(saved, small) = -1);
+  FOR i := 0 TO LEN(small)-1 DO ASSERT(small[i] = 77) END;
+  n := D.Format(saved, output); ASSERT(n = 25);
+  text := "2024-02-29T23:15:00Z"; n := Put(input, text); part.count := n;
+  ASSERT(D.Parse(input, part, stamp, at) = D.Ok);
+  ASSERT(D.ToUnix(stamp, seconds, nanos) = D.Ok);
+  ASSERT((seconds = savedSeconds) & (nanos = savedNanos));
+  text := "2024-03-01T00:15:00+01:00";
+  ASSERT(D.Format(saved, output) = 25);
+  FOR i := 0 TO 24 DO ASSERT(output[i] = ORD(text[i])) END;
+  text := "1969-12-31T23:59:59.5Z"; n := Put(input, text); part.count := n;
+  ASSERT(D.Parse(input, part, stamp, at) = D.Ok);
+  ASSERT(D.ToUnix(stamp, seconds, nanos) = D.Ok);
+  ASSERT((seconds = -1) & (nanos = 500000000))
+RETURN 0 END main;
+END Main.
