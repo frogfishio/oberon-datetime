@@ -1,6 +1,6 @@
 [package]
 name = "@oberon/datetime"
-version = "1.0.0"
+version = "1.0.1"
 dialect = "oberon/07z"
 encoding = "source/utf8"
 description = "Dates, times and offsets from UTC: read and write RFC 3339, Unix time and back, weekdays, and adding days and months."
@@ -11,4 +11,4 @@ license-files = ["LICENSE"]
 files = ["src/**", "README.md", "LIMITS.md", "CHANGELOG.md", "LICENSE"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0"
+"@oberon/stdlib" = "^1.0.0"

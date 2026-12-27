@@ -57,8 +57,8 @@ export PATH="$HOME/.frogfish/gritpack/bin:$PATH"
 gritpack install oberon
 oberon new calendar
 cd calendar
-gritpack add @oberon/datetime '=1.0.0'
-gritpack add @oberon/stdlib '=1.0.0'
+gritpack add @oberon/datetime 1.0.1
+gritpack add @oberon/stdlib 1.0.0
 ```
 
 Then put the program above in `src/main.ob` and run it with `oberon run`. You need Oberon 1.2.0 or later.
@@ -178,8 +178,7 @@ If the status is not `Ok`, the result is what it was before.
 ## Speed
 
 Moments written as text, read back and turned into Unix time, in a second of CPU time: 740,000 on an Apple M1 with macOS, and
-390,000 on an Intel Core i9-9980HK with Linux, with Oberon 1.2.0 and `-O`. `benchmarks/text` is the program. The tests fail below
-100,000.
+390,000 on an Intel Core i9-9980HK with Linux, with Oberon 1.2.0 and `-O`. `benchmarks/text` is the program.
 
 ## What was checked
 
@@ -207,4 +206,4 @@ Exit status 0 means that every test passed. A failure names the line that failed
 
 ## Licence
 
-MIT, see [LICENSE](LICENSE). Depends only on `@oberon/stdlib` 1.0.0.
+MIT, see [LICENSE](LICENSE). Depends only on `@oberon/stdlib` 1.0.0 or any later 1.x.
