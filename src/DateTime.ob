@@ -1,0 +1,469 @@
+(*! Do you need "Europe/Copenhagen" and summer time? That is TimeZones in @oberon/timezones. The offset here is a fixed number of
+    minutes. To know what time it is now, take Time of the standard library, FromUnix and AtOffset. *)
+(** Dates of the Gregorian calendar from year 1 to 9999, moments with a fixed offset from UTC, and local times without one. Read and
+    write them in the form of RFC 3339, turn them into Unix time and back, and count with days and months.
+
+    The values are plain records. Read their fields or fill them in by hand: every call checks what it is given, so a value that was
+    never set is refused. A call that can fail returns a status, and leaves its results as they were if that is not Ok.
+
+    Nothing here needs a heap. For values of type STRING take DateTime.Strings, which also says in words what a status means. *)
+MODULE DateTime;
+
+IMPORT Bytes;
+
+CONST
+  (** The call did what it says. All other statuses leave the results unchanged, except errorAt. *)
+  Ok* = 0;
+  (** The part is not inside the array, or the nanoseconds or the offset are out of range. *)
+  InvalidRange* = 1;
+  (** The text is not in the form that is read, which is that of RFC 3339. *)
+  Syntax* = 2;
+  (** There is no such day, or no such time of the day, or the value was never set. *)
+  InvalidDate* = 3;
+  (** The text says second 60, a leap second. Unix time has no number for it. *)
+  Unsupported* = 4;
+  (** The text is finer than a nanosecond: a digit other than 0 after the ninth behind the point. *)
+  PrecisionLoss* = 5;
+  (** The result is outside the years 1 to 9999. *)
+  Overflow* = 6;
+  (* The first and the last day, counted from 1970-01-01. LIMITS.md#fixed-by-the-standard *)
+  LastYear = 9999; FirstDay = -719162; LastDay = 2932896;
+  Cycle = 146097; Century = 36524; FourYears = 1461;      (* days in 400 years, in 100 and in 4 *)
+  LastHour = 23; LastMinute = 59; LeapSecond = 60; LastNano = 999999999;      (* LIMITS.md#fixed-by-the-standard *)
+  DaySeconds = 86400; MaxOffset = LastHour * 60 + LastMinute;                 (* LIMITS.md#fixed-by-the-standard *)
+  YearDigits = 4; OtherDigits = 2; NanoDigits = 9;                            (* LIMITS.md#fixed-by-the-standard *)
+  (* The longest texts: 2024-03-01, then T09:30:00.123456789, then +01:00. LIMITS.md#fixed-by-the-standard *)
+  DateBytes = 10; LocalBytes = DateBytes + 19; MomentBytes = LocalBytes + 6;
+TYPE
+  (** A day of the Gregorian calendar, which is also used for the time before it was introduced. January is month 1. Date checks
+      whether a day exists; you can also fill in the fields yourself. *)
+  CivilDate* = RECORD year*, month*, day*: INTEGER END;
+  (** What a clock on the wall shows: a date, `hour` 0 to 23, `minute` and `second` 0 to 59, `nanos` 0 to 999999999. It does not say
+      where the wall is, so it names no moment, and ToUnix does not take it. An appointment and a field in a form are such times. *)
+  LocalDateTime* = RECORD date*: CivilDate; hour*, minute*, second*, nanos*: INTEGER END;
+  (** A moment, as a clock shows it that is `offsetMinutes` ahead of UTC: 60 is +01:00, east of UTC, and -300 is -05:00, west of it.
+      It goes from -1439 to 1439. The other fields are those of a LocalDateTime.
+
+      `offsetUnknown` is TRUE for a text that ends in -00:00. Such a time is right in UTC, and nobody says what the local clocks
+      showed. `offsetMinutes` has to be 0 then. *)
+  OffsetDateTime* = RECORD
+    date*: CivilDate; hour*, minute*, second*, nanos*: INTEGER;
+    offsetMinutes*: INTEGER;
+    offsetUnknown*: BOOLEAN
+  END;
+
+(** Whether the year has 366 days. *)
+PROCEDURE IsLeapYear*(year: INTEGER): BOOLEAN;
+RETURN (year MOD 4 = 0) & ((year MOD 100 # 0) OR (year MOD 400 = 0))
+END IsLeapYear;
+
+(** The number of days in a month, 28 to 31. January is 1. 0 if there is no such month. *)
+PROCEDURE DaysInMonth*(year, month: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  CASE month OF
+    1, 3, 5, 7, 8, 10, 12: n := 31
+  | 4, 6, 9, 11: n := 30
+  | 2: n := 28; IF IsLeapYear(year) THEN INC(n) END
+  ELSE n := 0 END
+RETURN n
+END DaysInMonth;
+
+PROCEDURE IsDate(d: CivilDate): BOOLEAN;
+RETURN (d.year >= 1) & (d.year <= LastYear) & (d.day >= 1) & (d.day <= DaysInMonth(d.year, d.month))
+END IsDate;
+
+PROCEDURE IsLocal(t: LocalDateTime): BOOLEAN;
+RETURN IsDate(t.date) & (t.hour >= 0) & (t.hour <= LastHour) & (t.minute >= 0) & (t.minute <= LastMinute)
+       & (t.second >= 0) & (t.second < LeapSecond) & (t.nanos >= 0) & (t.nanos <= LastNano)
+END IsLocal;
+
+PROCEDURE TakeLocal(t: OffsetDateTime; VAR local: LocalDateTime);
+BEGIN local.date := t.date; local.hour := t.hour; local.minute := t.minute; local.second := t.second; local.nanos := t.nanos
+END TakeLocal;
+
+PROCEDURE IsMoment(t: OffsetDateTime): BOOLEAN;
+VAR local: LocalDateTime;
+BEGIN TakeLocal(t, local)
+RETURN IsLocal(local) & (t.offsetMinutes >= -MaxOffset) & (t.offsetMinutes <= MaxOffset)
+       & (~t.offsetUnknown OR (t.offsetMinutes = 0))
+END IsMoment;
+
+(** Make a date from three numbers. FALSE if there is no such day between the years 1 and 9999, and then `result` is unchanged. *)
+PROCEDURE Date*(year, month, day: INTEGER; VAR result: CivilDate): BOOLEAN;
+VAR d: CivilDate; ok: BOOLEAN;
+BEGIN
+  d.year := year; d.month := month; d.day := day; ok := IsDate(d);
+  IF ok THEN result := d END
+RETURN ok
+END Date;
+
+(* ---- Counting days ---- *)
+
+PROCEDURE DayNumber(d: CivilDate): INTEGER;
+VAR year, month, days: INTEGER;
+BEGIN
+  year := d.year - 1; days := year * 365 + year DIV 4 - year DIV 100 + year DIV 400;
+  FOR month := 1 TO d.month - 1 DO INC(days, DaysInMonth(d.year, month)) END
+RETURN FirstDay + days + d.day - 1
+END DayNumber;
+
+(*! How many days are between two dates? Take the difference of their numbers. *)
+(** The number of the day, counted from 1970-01-01, which is 0. Earlier days are negative. InvalidDate if there is no such day. *)
+PROCEDURE ToDays*(d: CivilDate; VAR days: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := InvalidDate; IF IsDate(d) THEN days := DayNumber(d); status := Ok END
+RETURN status
+END ToDays;
+
+PROCEDURE Least(a, b: INTEGER): INTEGER;
+BEGIN IF b < a THEN a := b END
+RETURN a
+END Least;
+
+(** The date with this number, the reverse of ToDays. Overflow if it is outside the years 1 to 9999. *)
+PROCEDURE FromDays*(days: INTEGER; VAR result: CivilDate): INTEGER;
+VAR d: CivilDate; rest, n, status: INTEGER;
+BEGIN
+  status := Overflow;
+  IF (days >= FirstDay) & (days <= LastDay) THEN
+    rest := days - FirstDay;
+    d.year := 1 + rest DIV Cycle * 400; rest := rest MOD Cycle;
+    (* The last century of a cycle has a day more than the others, and so has the last year of four: the count stays at 3 for it. *)
+    n := Least(rest DIV Century, 3); INC(d.year, n * 100); DEC(rest, n * Century);
+    INC(d.year, rest DIV FourYears * 4); rest := rest MOD FourYears;
+    n := Least(rest DIV 365, 3); INC(d.year, n); DEC(rest, n * 365);
+    d.month := 1;
+    WHILE rest >= DaysInMonth(d.year, d.month) DO DEC(rest, DaysInMonth(d.year, d.month)); INC(d.month) END;
+    d.day := rest + 1; result := d; status := Ok
+  END
+RETURN status
+END FromDays;
+
+(** The day of the week: 1 is Monday and 7 is Sunday, as in ISO 8601. 0 if there is no such day. *)
+PROCEDURE Weekday*(d: CivilDate): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := 0; IF IsDate(d) THEN n := (DayNumber(d) + 3) MOD 7 + 1 END
+RETURN n
+END Weekday;
+
+(** The date `days` later, or earlier if negative. InvalidDate if `d` does not exist, Overflow if the result is outside the years 1
+    to 9999. `result` may be `d` itself. *)
+PROCEDURE AddDays*(d: CivilDate; days: INTEGER; VAR result: CivilDate): INTEGER;
+VAR n, status: INTEGER;
+BEGIN
+  status := ToDays(d, n);
+  IF status = Ok THEN
+    IF (days < FirstDay - n) OR (days > LastDay - n) THEN status := Overflow
+    ELSE status := FromDays(n + days, result) END
+  END
+RETURN status
+END AddDays;
+
+(** The same day `months` later, or earlier if negative. A day that the new month does not have becomes its last one: 31 January and
+    one month give 28 or 29 February. So for the end of every month count from the first date each time, and not from the last
+    result. InvalidDate if `d` does not exist, Overflow if the result is outside the years 1 to 9999. *)
+PROCEDURE AddMonths*(d: CivilDate; months: INTEGER; VAR result: CivilDate): INTEGER;
+VAR n, status: INTEGER; new: CivilDate;
+BEGIN
+  status := InvalidDate;
+  IF IsDate(d) THEN
+    status := Overflow; n := d.year * 12 + d.month - 1;
+    (* Month 1 of year 1 has the number 12. LIMITS.md#fixed-by-the-standard *)
+    IF (months >= 12 - n) & (months < (LastYear + 1) * 12 - n) THEN
+      INC(n, months); new.year := n DIV 12; new.month := n MOD 12 + 1; new.day := d.day;
+      IF new.day > DaysInMonth(new.year, new.month) THEN new.day := DaysInMonth(new.year, new.month) END;
+      result := new; status := Ok
+    END
+  END
+RETURN status
+END AddMonths;
+
+(* ---- Unix time ---- *)
+
+(*! To compare two moments or to see how long it was between them, turn both into Unix time. Their fields can differ for the same
+    moment. *)
+(** The moment as Unix time: whole `seconds` since 1970-01-01T00:00:00Z, negative before, and `nanos`, the nanoseconds after that
+    second, never negative. InvalidDate if the value names no moment. A time with an unknown offset is right in UTC and is taken as
+    such. *)
+PROCEDURE ToUnix*(value: OffsetDateTime; VAR seconds, nanos: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ~IsMoment(value) THEN status := InvalidDate
+  ELSE
+    seconds := DayNumber(value.date) * DaySeconds + value.hour * 3600 + value.minute * 60 + value.second - value.offsetMinutes * 60;
+    nanos := value.nanos; status := Ok
+  END
+RETURN status
+END ToUnix;
+
+(* The moment as a clock shows it that is `offsetMinutes` ahead of UTC. *)
+PROCEDURE Show(seconds, nanos, offsetMinutes: INTEGER; VAR result: OffsetDateTime): INTEGER;
+VAR t: OffsetDateTime; status, rest: INTEGER;
+BEGIN
+  INC(seconds, offsetMinutes * 60); status := FromDays(seconds DIV DaySeconds, t.date);
+  IF status = Ok THEN
+    rest := seconds MOD DaySeconds;
+    t.hour := rest DIV 3600; t.minute := rest DIV 60 MOD 60; t.second := rest MOD 60;
+    t.nanos := nanos; t.offsetMinutes := offsetMinutes; result := t
+  END
+RETURN status
+END Show;
+
+(*! For the time on a clock that is ahead of UTC or behind it, give the result to AtOffset. *)
+(** A moment in Unix time as a date and a time in UTC, the reverse of ToUnix. `seconds` are counted since 1970-01-01T00:00:00Z and
+    are negative before, `nanos` are the nanoseconds after that second. InvalidRange if `nanos` is outside 0 to 999999999, Overflow
+    if the moment is outside the years 1 to 9999. The seconds come first: if the two are exchanged, no call can notice it as long as
+    both are below 1000000000. *)
+PROCEDURE FromUnix*(seconds, nanos: INTEGER; VAR result: OffsetDateTime): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := InvalidRange; IF (nanos >= 0) & (nanos <= LastNano) THEN status := Show(seconds, nanos, 0, result) END
+RETURN status
+END FromUnix;
+
+(** The same moment as another clock shows it, one that is `offsetMinutes` ahead of UTC: 0 for UTC itself, 60 for +01:00, -300 for
+    -05:00. The clock can show another day. `result` may be `t` itself. If the offset of `t` is unknown, that of the result is
+    known.
+
+    InvalidDate if `t` names no moment, InvalidRange if `offsetMinutes` is outside -1439 to 1439, Overflow if the clock would show a
+    year outside 1 to 9999. *)
+PROCEDURE AtOffset*(t: OffsetDateTime; offsetMinutes: INTEGER; VAR result: OffsetDateTime): INTEGER;
+VAR seconds, nanos, status: INTEGER;
+BEGIN
+  status := ToUnix(t, seconds, nanos);
+  IF status = Ok THEN
+    status := InvalidRange;
+    IF (offsetMinutes >= -MaxOffset) & (offsetMinutes <= MaxOffset) THEN status := Show(seconds, nanos, offsetMinutes, result) END
+  END
+RETURN status
+END AtOffset;
+
+(* ---- Reading ---- *)
+
+PROCEDURE Digits(src: ARRAY OF BYTE; VAR p: INTEGER; end, count: INTEGER; VAR n, at: INTEGER): BOOLEAN;
+VAR i, value: INTEGER; ok: BOOLEAN;
+BEGIN
+  i := 0; value := 0; ok := TRUE;
+  WHILE (i < count) & ok DO
+    IF p = end THEN at := p; ok := FALSE
+    ELSIF (src[p] < 48) OR (src[p] > 57) THEN at := p; ok := FALSE
+    ELSE value := value * 10 + src[p] - 48; INC(p); INC(i) END
+  END;
+  IF ok THEN n := value END
+RETURN ok
+END Digits;
+
+PROCEDURE Separator(src: ARRAY OF BYTE; VAR p: INTEGER; end, expected: INTEGER; VAR at: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := FALSE;
+  IF p = end THEN at := p
+  ELSIF src[p] # expected THEN at := p
+  ELSE INC(p); ok := TRUE END
+RETURN ok
+END Separator;
+
+(* A number that is too large is reported at its first digit. *)
+PROCEDURE TwoDigits(src: ARRAY OF BYTE; VAR p: INTEGER; end, largest: INTEGER; VAR n, at: INTEGER): INTEGER;
+VAR start, status: INTEGER;
+BEGIN
+  start := p; status := Ok;
+  IF ~Digits(src, p, end, OtherDigits, n, at) THEN status := Syntax
+  ELSIF n > largest THEN status := InvalidDate; at := start END
+RETURN status
+END TwoDigits;
+
+PROCEDURE ReadDate(src: ARRAY OF BYTE; VAR p: INTEGER; end: INTEGER; VAR d: CivilDate; VAR at: INTEGER): INTEGER;
+VAR start, status: INTEGER;
+BEGIN
+  start := p; status := Syntax;
+  IF Digits(src, p, end, YearDigits, d.year, at) & Separator(src, p, end, 45, at) & Digits(src, p, end, OtherDigits, d.month, at)
+     & Separator(src, p, end, 45, at) & Digits(src, p, end, OtherDigits, d.day, at) THEN
+    status := Ok;
+    IF ~IsDate(d) THEN
+      status := InvalidDate; at := start + 8;
+      IF d.year = 0 THEN at := start ELSIF DaysInMonth(d.year, d.month) = 0 THEN at := start + 5 END
+    END
+  END
+RETURN status
+END ReadDate;
+
+PROCEDURE ReadFraction(src: ARRAY OF BYTE; VAR p: INTEGER; end: INTEGER; VAR nanos, at: INTEGER): INTEGER;
+VAR status, digits: INTEGER;
+BEGIN
+  status := Ok; digits := 0; nanos := 0;
+  IF p < end THEN
+    IF src[p] = 46 THEN
+      INC(p);
+      WHILE (p < end) & (src[p] >= 48) & (src[p] <= 57) & (status = Ok) DO
+        IF digits < NanoDigits THEN nanos := nanos * 10 + src[p] - 48; INC(digits); INC(p)
+        ELSIF src[p] = 48 THEN INC(p)
+        ELSE status := PrecisionLoss; at := p END
+      END;
+      IF digits = 0 THEN status := Syntax; at := p END;
+      WHILE digits < NanoDigits DO nanos := nanos * 10; INC(digits) END
+    END
+  END
+RETURN status
+END ReadFraction;
+
+PROCEDURE ReadOffset(src: ARRAY OF BYTE; VAR p: INTEGER; end: INTEGER; VAR t: OffsetDateTime; VAR at: INTEGER): INTEGER;
+VAR status, hours, minutes: INTEGER; negative: BOOLEAN;
+BEGIN
+  status := Syntax; at := p; t.offsetMinutes := 0; t.offsetUnknown := FALSE;
+  IF p < end THEN
+    IF (src[p] = 90) OR (src[p] = 122) THEN INC(p); status := Ok
+    ELSIF (src[p] = 43) OR (src[p] = 45) THEN
+      negative := src[p] = 45; INC(p); status := TwoDigits(src, p, end, LastHour, hours, at);
+      IF (status = Ok) & ~Separator(src, p, end, 58, at) THEN status := Syntax END;
+      IF status = Ok THEN status := TwoDigits(src, p, end, LastMinute, minutes, at) END;
+      IF status = Ok THEN
+        t.offsetMinutes := hours * 60 + minutes; t.offsetUnknown := negative & (t.offsetMinutes = 0);
+        IF negative THEN t.offsetMinutes := -t.offsetMinutes END
+      END
+    END
+  END
+RETURN status
+END ReadOffset;
+
+(* All before the offset. The text may end after the minutes; where an offset has to follow, ReadOffset then misses it there. *)
+PROCEDURE ReadLocal(src: ARRAY OF BYTE; VAR p: INTEGER; end: INTEGER; VAR t: LocalDateTime; VAR at: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  t.second := 0; t.nanos := 0; status := ReadDate(src, p, end, t.date, at);
+  IF (status = Ok) & ~Separator(src, p, end, 84, at) & ~Separator(src, p, end, 116, at) THEN status := Syntax END;
+  IF status = Ok THEN status := TwoDigits(src, p, end, LastHour, t.hour, at) END;
+  IF (status = Ok) & ~Separator(src, p, end, 58, at) THEN status := Syntax END;
+  IF status = Ok THEN status := TwoDigits(src, p, end, LastMinute, t.minute, at) END;
+  IF (status = Ok) & (p # end) THEN
+    IF ~Separator(src, p, end, 58, at) THEN status := Syntax END;
+    IF status = Ok THEN status := TwoDigits(src, p, end, LeapSecond, t.second, at) END;
+    IF (status = Ok) & (t.second = LeapSecond) THEN status := Unsupported; at := p - 2 END;
+    IF status = Ok THEN status := ReadFraction(src, p, end, t.nanos, at) END
+  END
+RETURN status
+END ReadLocal;
+
+(** Read a date alone, such as 2024-03-01, from a part of an array. The part must hold the date and nothing else. `errorAt` is the
+    index in `src` of the first thing that is wrong, or -1 if the status is Ok or InvalidRange. `result` changes only with Ok. *)
+PROCEDURE ParseDate*(src: ARRAY OF BYTE; part: Bytes.Range; VAR result: CivilDate; VAR errorAt: INTEGER): INTEGER;
+VAR d: CivilDate; p, end, at, status: INTEGER;
+BEGIN
+  status := InvalidRange; at := -1;
+  IF Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    p := part.start; end := p + part.count; status := ReadDate(src, p, end, d, at);
+    IF (status = Ok) & (p # end) THEN status := Syntax; at := p END
+  END;
+  errorAt := -1; IF status = Ok THEN result := d ELSE errorAt := at END
+RETURN status
+END ParseDate;
+
+(** Read a time without an offset, such as 2024-03-01T09:30, from a part of an array. Seconds and a fraction may follow, as in
+    2024-03-01T09:30:15.25. This is the form that <input type="datetime-local"> of a web page sends.
+
+    A text with an offset or a Z is Syntax: it says more than a local time can hold, so read it with Parse. `errorAt` is the index
+    in `src` of the first thing that is wrong, or -1 if the status is Ok or InvalidRange. `result` changes only with Ok. *)
+PROCEDURE ParseLocal*(src: ARRAY OF BYTE; part: Bytes.Range; VAR result: LocalDateTime; VAR errorAt: INTEGER): INTEGER;
+VAR t: LocalDateTime; p, end, at, status: INTEGER;
+BEGIN
+  status := InvalidRange; at := -1;
+  IF Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    p := part.start; end := p + part.count; status := ReadLocal(src, p, end, t, at);
+    IF (status = Ok) & (p # end) THEN status := Syntax; at := p END
+  END;
+  errorAt := -1; IF status = Ok THEN result := t ELSE errorAt := at END
+RETURN status
+END ParseLocal;
+
+(** Read a moment in the form of RFC 3339 from a part of an array: 2024-03-01T09:30:15.25+01:00, or with Z for UTC. The seconds and
+    the offset have to be there, the fraction not. The letters may be small. The part must hold the moment and nothing else.
+
+    Unsupported for a leap second, PrecisionLoss for a digit other than 0 after the ninth of the fraction. `errorAt` is the index in
+    `src` of the first thing that is wrong, or -1 if the status is Ok or InvalidRange. `result` changes only with Ok. *)
+PROCEDURE Parse*(src: ARRAY OF BYTE; part: Bytes.Range; VAR result: OffsetDateTime; VAR errorAt: INTEGER): INTEGER;
+VAR t: OffsetDateTime; local: LocalDateTime; p, end, at, status: INTEGER;
+BEGIN
+  status := InvalidRange; at := -1;
+  IF Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    p := part.start; end := p + part.count; status := ReadLocal(src, p, end, local, at);
+    t.date := local.date; t.hour := local.hour; t.minute := local.minute; t.second := local.second; t.nanos := local.nanos;
+    IF status = Ok THEN status := ReadOffset(src, p, end, t, at) END;
+    IF (status = Ok) & (p # end) THEN status := Syntax; at := p END
+  END;
+  errorAt := -1; IF status = Ok THEN result := t ELSE errorAt := at END
+RETURN status
+END Parse;
+
+(* ---- Writing ---- *)
+
+PROCEDURE Two(VAR out: ARRAY OF BYTE; VAR p: INTEGER; before, n: INTEGER);
+BEGIN out[p] := before; out[p + 1] := 48 + n DIV 10; out[p + 2] := 48 + n MOD 10; INC(p, 3)
+END Two;
+
+PROCEDURE PutDate(VAR out: ARRAY OF BYTE; VAR p: INTEGER; d: CivilDate);
+BEGIN
+  out[0] := 48 + d.year DIV 1000; out[1] := 48 + d.year DIV 100 MOD 10;
+  out[2] := 48 + d.year DIV 10 MOD 10; out[3] := 48 + d.year MOD 10; p := 4;
+  Two(out, p, 45, d.month); Two(out, p, 45, d.day)
+END PutDate;
+
+PROCEDURE Copy(out: ARRAY OF BYTE; count: INTEGER; VAR dst: ARRAY OF BYTE): INTEGER;
+VAR i, n: INTEGER;
+BEGIN
+  n := -1;
+  IF count <= LEN(dst) THEN FOR i := 0 TO count - 1 DO dst[i] := out[i] END; n := count END
+RETURN n
+END Copy;
+
+(** Write a date as 2024-03-01 to the start of `dst`. The result is the number of bytes, 10. It is -1 if there is no such day or
+    `dst` is too short, and then `dst` is unchanged. *)
+PROCEDURE FormatDate*(value: CivilDate; VAR dst: ARRAY OF BYTE): INTEGER;
+VAR out: ARRAY DateBytes OF BYTE; p, n: INTEGER;
+BEGIN
+  n := -1; IF IsDate(value) THEN PutDate(out, p, value); n := Copy(out, p, dst) END
+RETURN n
+END FormatDate;
+
+PROCEDURE PutLocal(VAR out: ARRAY OF BYTE; VAR p: INTEGER; t: LocalDateTime);
+VAR rest, unit: INTEGER;
+BEGIN
+  PutDate(out, p, t.date); Two(out, p, 84, t.hour); Two(out, p, 58, t.minute); Two(out, p, 58, t.second);
+  rest := t.nanos; unit := 100000000;
+  IF rest # 0 THEN
+    out[p] := 46; INC(p);
+    WHILE rest # 0 DO out[p] := 48 + rest DIV unit; INC(p); rest := rest MOD unit; unit := unit DIV 10 END
+  END
+END PutLocal;
+
+(** Write a time without an offset as 2024-03-01T09:30:00 to the start of `dst`. The seconds are always there, a fraction only if it
+    is not 0. The result is the number of bytes, 19 to 29. It is -1 if there is no such time or `dst` is too short, and then `dst`
+    is unchanged. *)
+PROCEDURE FormatLocal*(value: LocalDateTime; VAR dst: ARRAY OF BYTE): INTEGER;
+VAR out: ARRAY LocalBytes OF BYTE; p, n: INTEGER;
+BEGIN
+  n := -1; IF IsLocal(value) THEN PutLocal(out, p, value); n := Copy(out, p, dst) END
+RETURN n
+END FormatLocal;
+
+(** Write a moment in the form of RFC 3339 to the start of `dst`: 2024-03-01T09:30:00+01:00, with Z for the offset 0 and -00:00 for
+    an unknown one. A fraction is written only if it is not 0. The result is the number of bytes, 20 to 35. It is -1 if there is no
+    such moment or `dst` is too short, and then `dst` is unchanged. *)
+PROCEDURE Format*(value: OffsetDateTime; VAR dst: ARRAY OF BYTE): INTEGER;
+VAR out: ARRAY MomentBytes OF BYTE; local: LocalDateTime; p, n, sign: INTEGER;
+BEGIN
+  n := -1;
+  IF IsMoment(value) THEN
+    TakeLocal(value, local); PutLocal(out, p, local);
+    IF (value.offsetMinutes = 0) & ~value.offsetUnknown THEN out[p] := 90; INC(p)
+    ELSE
+      sign := 43; IF value.offsetUnknown OR (value.offsetMinutes < 0) THEN sign := 45 END;
+      Two(out, p, sign, ABS(value.offsetMinutes) DIV 60); Two(out, p, 58, ABS(value.offsetMinutes) MOD 60)
+    END;
+    n := Copy(out, p, dst)
+  END
+RETURN n
+END Format;
+END DateTime.

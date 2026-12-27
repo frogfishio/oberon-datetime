@@ -1,0 +1,109 @@
+(** Dates and times as values of type STRING: read them, write them, and say in words what went wrong. The forms and the statuses
+    are those of DateTime. STRING needs a heap, so a program with `--heap none` cannot use this module, but it can use DateTime. *)
+MODULE DateTime.Strings;
+
+IMPORT DateTime, Bytes;
+CONST Room = 36; Point = 19;   (* one more than the longest text, and where the point is. LIMITS.md#fixed-by-the-standard *)
+
+(* The longest text has 35 characters, and only zeros after the ninth digit of a fraction make it longer. They are left out,
+   and `skipped` says how many. Whatever else is wrong with a longer text shows in its first 36. *)
+PROCEDURE Fetch(text: STRING; VAR data: ARRAY OF BYTE; VAR part: Bytes.Range; VAR skipped: INTEGER);
+VAR i, ch: INTEGER; zeros: BOOLEAN;
+BEGIN
+  part.start := 0; part.count := 0; skipped := 0; zeros := FALSE; i := 0;
+  WHILE (i < LEN(text)) & (part.count < Room) DO
+    ch := ORD(text[i]); IF ch > 127 THEN ch := 0 END;
+    IF i = Point THEN zeros := ch = 46
+    ELSIF (i > Point) & (i <= Point + 9) THEN zeros := zeros & (ch >= 48) & (ch <= 57)
+    ELSIF i > Point THEN zeros := zeros & (ch = 48) END;
+    IF zeros & (i > Point + 9) THEN INC(skipped) ELSE data[part.count] := ch; INC(part.count) END;
+    INC(i)
+  END
+END Fetch;
+
+(* Where the caller sees it, with the zeros that were left out. *)
+PROCEDURE Place(VAR errorAt: INTEGER; skipped: INTEGER);
+BEGIN IF errorAt > Point + 9 THEN INC(errorAt, skipped) END
+END Place;
+
+PROCEDURE Text(data: ARRAY OF BYTE; count: INTEGER): STRING;
+VAR chars: ARRAY Room + 1 OF CHAR; i: INTEGER;
+BEGIN
+  FOR i := 0 TO count - 1 DO chars[i] := CHR(data[i]) END;
+  IF count < 0 THEN chars[0] := 0X ELSE chars[count] := 0X END
+RETURN STR(chars)
+END Text;
+
+(*! For a text such as 2024-03-01T09:30:00Z out of JSON, a log or an HTTP API. For 2024-03-01T09:30 take ParseLocal. *)
+(** Read a moment in the form of RFC 3339: 2024-03-01T09:30:15.25+01:00, or with Z for UTC. The seconds and the offset have to be
+    there. The text must hold the moment and nothing else.
+
+    `errorAt` is the index in `text` of the first character that is wrong, or -1 with Ok. Describe says the rest. Unsupported for a
+    leap second, PrecisionLoss if the fraction is finer than a nanosecond. `result` changes only with Ok. *)
+PROCEDURE Parse*(text: STRING; VAR result: DateTime.OffsetDateTime; VAR errorAt: INTEGER): INTEGER;
+VAR data: ARRAY Room OF BYTE; part: Bytes.Range; skipped, status: INTEGER;
+BEGIN
+  Fetch(text, data, part, skipped);
+  status := DateTime.Parse(data, part, result, errorAt); Place(errorAt, skipped)
+RETURN status
+END Parse;
+
+(** Read a time without an offset, such as 2024-03-01T09:30, with seconds and a fraction if you like. A text with an offset or a Z
+    is Syntax: it says more than a local time can hold. `errorAt` is the index in `text` of the first character that is wrong, or -1
+    with Ok. `result` changes only with Ok. *)
+PROCEDURE ParseLocal*(text: STRING; VAR result: DateTime.LocalDateTime; VAR errorAt: INTEGER): INTEGER;
+VAR data: ARRAY Room OF BYTE; part: Bytes.Range; skipped, status: INTEGER;
+BEGIN
+  Fetch(text, data, part, skipped);
+  status := DateTime.ParseLocal(data, part, result, errorAt); Place(errorAt, skipped)
+RETURN status
+END ParseLocal;
+
+(** Read a date alone, such as 2024-03-01. `errorAt` is the index in `text` of the first character that is wrong, or -1 with Ok.
+    `result` changes only with Ok. *)
+PROCEDURE ParseDate*(text: STRING; VAR result: DateTime.CivilDate; VAR errorAt: INTEGER): INTEGER;
+VAR data: ARRAY Room OF BYTE; part: Bytes.Range; skipped: INTEGER;
+BEGIN
+  Fetch(text, data, part, skipped)
+RETURN DateTime.ParseDate(data, part, result, errorAt)
+END ParseDate;
+
+(** The moment in the form of RFC 3339, such as 2024-03-01T09:30:00+01:00, with Z for the offset 0. A fraction is written only if it
+    is not 0. The text is empty if there is no such moment. *)
+PROCEDURE Format*(value: DateTime.OffsetDateTime): STRING;
+VAR data: ARRAY Room OF BYTE; n: INTEGER;
+BEGIN n := DateTime.Format(value, data)
+RETURN Text(data, n)
+END Format;
+
+(** The time as 2024-03-01T09:30:00, always with seconds and never with an offset. The text is empty if there is no such time. *)
+PROCEDURE FormatLocal*(value: DateTime.LocalDateTime): STRING;
+VAR data: ARRAY Room OF BYTE; n: INTEGER;
+BEGIN n := DateTime.FormatLocal(value, data)
+RETURN Text(data, n)
+END FormatLocal;
+
+(** The date as 2024-03-01. The text is empty if there is no such day. *)
+PROCEDURE FormatDate*(value: DateTime.CivilDate): STRING;
+VAR data: ARRAY Room OF BYTE; n: INTEGER;
+BEGIN n := DateTime.FormatDate(value, data)
+RETURN Text(data, n)
+END FormatDate;
+
+(** A status in words, such as "there is no such day or time". A short sentence without a capital or a full stop, for a message. *)
+PROCEDURE Describe*(status: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  IF status = DateTime.Ok THEN s := "no error"
+  ELSIF status = DateTime.InvalidRange THEN s := "a number is out of range"
+  ELSIF status = DateTime.Syntax THEN
+    s := "it is not in the expected form: 2024-03-01T09:30:00Z for a moment, "
+         + "2024-03-01T09:30 for a local time, 2024-03-01 for a date"
+  ELSIF status = DateTime.InvalidDate THEN s := "there is no such day or time"
+  ELSIF status = DateTime.Unsupported THEN s := "it is a leap second"
+  ELSIF status = DateTime.PrecisionLoss THEN s := "it is finer than a nanosecond"
+  ELSIF status = DateTime.Overflow THEN s := "the result is outside the years 1 to 9999"
+  ELSE s := "an unknown status" END
+RETURN s
+END Describe;
+END DateTime.Strings.

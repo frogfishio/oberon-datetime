@@ -1,0 +1,337 @@
+MODULE Main;
+(* Compares the library with the examples of RFC 3339, with a calendar that is walked day by day, and with a second reader.
+   Without arguments it checks all. With SEED COUNT it makes that many moments and texts of its own. *)
+IMPORT D := DateTime, S := DateTime.Strings, Cases, R := Reference, Bytes, IO, Console := IO.Console, Text, Process, Random;
+
+CONST Max = 9223372036854775807;
+
+PROCEDURE Case(text: STRING; seconds, nanos, weekday: INTEGER);
+VAR t: D.OffsetDateTime; at, s, n: INTEGER;
+BEGIN
+  ASSERT(S.Parse(text, t, at) = D.Ok); ASSERT((D.ToUnix(t, s, n) = D.Ok) & (s = seconds) & (n = nanos));
+  ASSERT(D.Weekday(t.date) = weekday); ASSERT(S.Format(t) = text)
+END Case;
+
+PROCEDURE Same(d: D.CivilDate; year, month, day: INTEGER): BOOLEAN;
+RETURN (d.year = year) & (d.month = month) & (d.day = day)
+END Same;
+
+(* Every day of 400 years, 1800 to 2199, in both directions. *)
+PROCEDURE Cycle;
+VAR year, month, day, n, got, first: INTEGER; d: D.CivilDate;
+BEGIN
+  year := 1800; month := 1; day := 1; first := -62091;
+  FOR n := first TO first + 146096 DO
+    ASSERT(D.Date(year, month, day, d)); ASSERT(Same(d, year, month, day));
+    ASSERT(D.ToDays(d, got) = D.Ok); ASSERT(got = n);
+    ASSERT(D.Weekday(d) = (n - first + 2) MOD 7 + 1);             (* 1 January 1800 was a Wednesday *)
+    ASSERT(D.FromDays(n, d) = D.Ok); ASSERT(Same(d, year, month, day));
+    ASSERT(D.DaysInMonth(year, month) = R.Length(year, month)); ASSERT(D.IsLeapYear(year) = (R.Length(year, 2) = 29));
+    R.Next(year, month, day)
+  END;
+  ASSERT((year = 2200) & (month = 1) & (day = 1))
+END Cycle;
+
+(* ---- Values filled in by hand ---- *)
+
+(* Every call refuses the moment, and changes nothing. *)
+PROCEDURE Refused(t: D.OffsetDateTime);
+VAR a, b: INTEGER; out: ARRAY 40 OF BYTE;
+BEGIN
+  a := 7; b := 8; ASSERT(D.ToUnix(t, a, b) = D.InvalidDate); ASSERT((a = 7) & (b = 8));
+  out[0] := 99; ASSERT(D.Format(t, out) = -1); ASSERT(out[0] = 99); ASSERT(S.Format(t) = "")
+END Refused;
+
+PROCEDURE NoTime(t: D.LocalDateTime);
+VAR out: ARRAY 40 OF BYTE;
+BEGIN out[0] := 99; ASSERT(D.FormatLocal(t, out) = -1); ASSERT(out[0] = 99); ASSERT(S.FormatLocal(t) = "")
+END NoTime;
+
+PROCEDURE NoDay(year, month, day: INTEGER);
+VAR d, r: D.CivilDate; t: D.OffsetDateTime; l: D.LocalDateTime; n: INTEGER; out: ARRAY 10 OF BYTE;
+BEGIN
+  r.year := 5; ASSERT(~D.Date(year, month, day, r));
+  d.year := year; d.month := month; d.day := day;
+  n := 7; ASSERT(D.ToDays(d, n) = D.InvalidDate); ASSERT(n = 7); ASSERT(D.Weekday(d) = 0);
+  ASSERT(D.AddDays(d, 0, r) = D.InvalidDate); ASSERT(D.AddMonths(d, 0, r) = D.InvalidDate); ASSERT(Same(r, 5, 0, 0));
+  out[0] := 99; ASSERT(D.FormatDate(d, out) = -1); ASSERT(out[0] = 99); ASSERT(S.FormatDate(d) = "");
+  t.date := d; Refused(t); l.date := d; NoTime(l)
+END NoDay;
+
+PROCEDURE ByHand;
+VAR good, t: D.OffsetDateTime; r: D.OffsetDateTime; d: D.CivilDate;
+BEGIN
+  NoDay(0, 0, 0); NoDay(2024, 13, 1); NoDay(2024, 0, 1); NoDay(2024, 2, 30); NoDay(2023, 2, 29); NoDay(2024, 4, 31);
+  NoDay(2024, 1, 0); NoDay(2024, 1, -1); NoDay(0, 1, 1); NoDay(-4, 1, 1); NoDay(10000, 1, 1); NoDay(Max, Max, Max); NoDay(-Max - 1, 1, 1);
+  Refused(t);
+  ASSERT(D.Date(2024, 2, 29, good.date)); ASSERT(S.Format(good) = "2024-02-29T00:00:00Z");
+  t := good; t.hour := 24; Refused(t); t.hour := -1; Refused(t);
+  t := good; t.minute := 60; Refused(t); t.minute := -1; Refused(t);
+  t := good; t.second := 60; Refused(t); t.second := -1; Refused(t);
+  t := good; t.nanos := 1000000000; Refused(t); t.nanos := -1; Refused(t);
+  t := good; t.offsetMinutes := 1440; Refused(t); t.offsetMinutes := -1440; Refused(t); t.offsetMinutes := -Max - 1; Refused(t);
+  t := good; t.offsetMinutes := 60; t.offsetUnknown := TRUE; Refused(t);
+  t.offsetMinutes := -1439; t.offsetUnknown := FALSE; ASSERT(S.Format(t) = "2024-02-29T00:00:00-23:59");
+  (* The limits of the calls that make a value. *)
+  r := good;
+  ASSERT(D.FromUnix(0, -1, r) = D.InvalidRange); ASSERT(D.FromUnix(0, 1000000000, r) = D.InvalidRange);
+  ASSERT(D.FromUnix(Max, 0, r) = D.Overflow); ASSERT(D.FromUnix(-Max - 1, 0, r) = D.Overflow);
+  ASSERT(D.FromUnix(-62135596801, 0, r) = D.Overflow); ASSERT(D.FromUnix(253402300800, 0, r) = D.Overflow);
+  ASSERT(S.Format(r) = "2024-02-29T00:00:00Z");
+  ASSERT(D.FromUnix(0, 999999999, r) = D.Ok); ASSERT(S.Format(r) = "1970-01-01T00:00:00.999999999Z");
+  ASSERT(D.Date(9999, 12, 30, d)); ASSERT(D.AddDays(d, 1, d) = D.Ok); ASSERT(Same(d, 9999, 12, 31)); ASSERT(D.AddDays(d, 1, d) = D.Overflow);
+  ASSERT(D.Date(1, 1, 2, d)); ASSERT(D.AddDays(d, -1, d) = D.Ok); ASSERT(Same(d, 1, 1, 1)); ASSERT(D.AddDays(d, -1, d) = D.Overflow);
+  d := good.date;
+  ASSERT(D.FromDays(-719163, d) = D.Overflow); ASSERT(D.FromDays(2932897, d) = D.Overflow); ASSERT(D.FromDays(Max, d) = D.Overflow);
+  ASSERT(D.AddDays(d, Max, d) = D.Overflow); ASSERT(D.AddDays(d, -Max - 1, d) = D.Overflow);
+  ASSERT(D.AddMonths(d, Max, d) = D.Overflow); ASSERT(D.AddMonths(d, -Max - 1, d) = D.Overflow);
+  ASSERT(D.AddMonths(d, 95711, d) = D.Overflow); ASSERT(D.AddMonths(d, -24278, d) = D.Overflow); ASSERT(Same(d, 2024, 2, 29));
+  ASSERT(D.AddMonths(good.date, 95710, d) = D.Ok); ASSERT(Same(d, 9999, 12, 29));
+  ASSERT(D.AddMonths(good.date, -24277, d) = D.Ok); ASSERT(Same(d, 1, 1, 29))
+END ByHand;
+
+(* The same moment on another clock. *)
+PROCEDURE Clocks;
+VAR t, r, blank: D.OffsetDateTime; at, a, b, n, offset: INTEGER;
+
+  PROCEDURE Shows(from: STRING; offset: INTEGER; wanted: STRING);
+  VAR t, r: D.OffsetDateTime;
+  BEGIN
+    ASSERT(S.Parse(from, t, at) = D.Ok); ASSERT(D.AtOffset(t, offset, r) = D.Ok); ASSERT(S.Format(r) = wanted);
+    ASSERT(D.AtOffset(t, offset, t) = D.Ok); ASSERT(S.Format(t) = wanted)                                  (* into itself *)
+  END Shows;
+
+BEGIN
+  Shows("2026-03-01T01:30:00.25+02:00", -300, "2026-02-28T18:30:00.25-05:00"); Shows("2026-02-28T18:30:00-05:00", 120, "2026-03-01T01:30:00+02:00");
+  Shows("2024-01-01T00:00:00+02:00", -300, "2023-12-31T17:00:00-05:00"); Shows("2023-12-31T17:00:00-05:00", 120, "2024-01-01T00:00:00+02:00");
+  Shows("2024-03-01T00:15:00+01:00", 0, "2024-02-29T23:15:00Z"); Shows("2024-02-29T23:15:00-00:00", 330, "2024-03-01T04:45:00+05:30");
+  Shows("2024-02-29T23:15:00-00:00", 0, "2024-02-29T23:15:00Z");
+  Shows("2024-02-29T12:00:00Z", 1439, "2024-03-01T11:59:00+23:59"); Shows("2024-02-29T12:00:00Z", -1439, "2024-02-28T12:01:00-23:59");
+  (* the ends of the years, where the moment in UTC can be outside them *)
+  Shows("0001-01-01T00:00:00Z", 1, "0001-01-01T00:01:00+00:01"); Shows("9999-12-31T23:59:59Z", -1, "9999-12-31T23:58:59-00:01");
+  Shows("0001-01-01T00:00:00+23:59", 1439, "0001-01-01T00:00:00+23:59"); Shows("9999-12-31T23:59:59-23:59", -1439, "9999-12-31T23:59:59-23:59");
+  ASSERT(S.Parse("0001-01-01T00:00:00Z", t, at) = D.Ok); r := t; ASSERT(D.AtOffset(t, -1, r) = D.Overflow);
+  ASSERT(S.Parse("0001-01-01T00:00:00+00:01", t, at) = D.Ok); ASSERT(D.AtOffset(t, 0, r) = D.Overflow); ASSERT(S.Format(r) = "0001-01-01T00:00:00Z");
+  ASSERT(S.Parse("9999-12-31T23:59:59Z", t, at) = D.Ok); r := t; ASSERT(D.AtOffset(t, 1, r) = D.Overflow); ASSERT(S.Format(r) = "9999-12-31T23:59:59Z");
+  ASSERT(D.AtOffset(t, 1440, r) = D.InvalidRange); ASSERT(D.AtOffset(t, -1440, r) = D.InvalidRange);
+  ASSERT(D.AtOffset(t, Max, r) = D.InvalidRange); ASSERT(D.AtOffset(t, -Max - 1, r) = D.InvalidRange);
+  ASSERT(D.AtOffset(blank, 0, r) = D.InvalidDate); ASSERT(S.Format(r) = "9999-12-31T23:59:59Z");
+  (* every offset, against the seconds *)
+  ASSERT(S.Parse("2024-02-29T23:15:30.5+05:45", t, at) = D.Ok);
+  FOR offset := -1439 TO 1439 DO
+    ASSERT(D.AtOffset(t, offset, r) = D.Ok); ASSERT((r.offsetMinutes = offset) & ~r.offsetUnknown);
+    ASSERT(D.ToUnix(t, a, n) = D.Ok); ASSERT(D.ToUnix(r, b, n) = D.Ok); ASSERT((a = b) & (n = 500000000))
+  END
+END Clocks;
+
+(* A time without an offset, by hand and as a text. *)
+PROCEDURE Locals;
+VAR good, t: D.LocalDateTime; moment: D.OffsetDateTime; at: INTEGER; out: ARRAY 29 OF BYTE; short: ARRAY 28 OF BYTE;
+BEGIN
+  NoTime(t); ASSERT(D.Date(2026, 3, 29, good.date)); ASSERT(S.FormatLocal(good) = "2026-03-29T00:00:00");
+  t := good; t.hour := 24; NoTime(t); t.hour := -1; NoTime(t);
+  t := good; t.minute := 60; NoTime(t); t := good; t.second := 60; NoTime(t); t := good; t.nanos := 1000000000; NoTime(t);
+  ASSERT(S.ParseLocal("2026-03-29T02:30", t, at) = D.Ok); ASSERT((at = -1) & Same(t.date, 2026, 3, 29) & (t.hour = 2) & (t.minute = 30));
+  ASSERT((t.second = 0) & (t.nanos = 0)); ASSERT(S.FormatLocal(t) = "2026-03-29T02:30:00");
+  ASSERT(S.ParseLocal("2026-03-29t02:30:05.25", t, at) = D.Ok); ASSERT(S.FormatLocal(t) = "2026-03-29T02:30:05.25");
+  ASSERT(S.ParseLocal("2026-03-29T02:30Z", t, at) = D.Syntax); ASSERT(at = 16);
+  ASSERT(S.ParseLocal("2026-03-29T02:30:00+01:00", t, at) = D.Syntax); ASSERT(at = 19);
+  ASSERT(S.ParseLocal("2026-03-29T02:30.5", t, at) = D.Syntax); ASSERT(at = 16);
+  ASSERT(S.ParseLocal("2026-03-29T02", t, at) = D.Syntax); ASSERT(at = 13); ASSERT(S.ParseLocal("2026-03-29", t, at) = D.Syntax); ASSERT(at = 10);
+  ASSERT(S.ParseLocal("2016-12-31T23:59:60", t, at) = D.Unsupported); ASSERT(at = 17);
+  ASSERT(S.FormatLocal(t) = "2026-03-29T02:30:05.25");
+  ASSERT(S.ParseLocal("9999-12-31T23:59:59.123456789000", t, at) = D.Ok); ASSERT(D.FormatLocal(t, out) = 29); ASSERT(D.FormatLocal(t, short) = -1);
+  ASSERT(S.Parse("2026-03-29T02:30Z", moment, at) = D.Syntax); ASSERT(at = 16)      (* with an offset the seconds must be there *)
+END Locals;
+
+(* The letters may be small, but only they may. Zeros at the end of a fraction lose nothing. *)
+PROCEDURE Spellings;
+VAR t: D.OffsetDateTime; at: INTEGER;
+BEGIN
+  ASSERT(S.Parse("1985-04-12t23:20:50.52z", t, at) = D.Ok); ASSERT(S.Format(t) = "1985-04-12T23:20:50.52Z");
+  ASSERT(S.Parse("1985-04-12 23:20:50Z", t, at) = D.Syntax); ASSERT(at = 10);
+  ASSERT(S.Parse("2024-01-01T00:00:00.123456789000Z", t, at) = D.Ok); ASSERT(S.Format(t) = "2024-01-01T00:00:00.123456789Z");
+  ASSERT(S.Parse("2024-01-01T00:00:00.123456789001Z", t, at) = D.PrecisionLoss); ASSERT(at = 31);
+  ASSERT(S.Parse("2024-01-01T00:00:00.123456789000", t, at) = D.Syntax); ASSERT(at = 32);
+  ASSERT(S.Parse("2024-01-01T00:00:00.123456789+01:00x", t, at) = D.Syntax); ASSERT(at = 35);
+  ASSERT(S.Parse("2024-01-01T00:00:00.12345678900+01:00x", t, at) = D.Syntax); ASSERT(at = 37);
+  (* 176 is "0" + 128 and 304 is "0" + 256: neither is a digit. *)
+  ASSERT(S.Parse("2024-01-01T00:0°:00Z", t, at) = D.Syntax); ASSERT(at = 15);
+  ASSERT(S.Parse("2024-01-01T00:0İ:00Z", t, at) = D.Syntax); ASSERT(at = 15)
+END Spellings;
+
+(* The place of what is wrong in a day or a time, and none if the part is not in the array. *)
+PROCEDURE Places;
+VAR t: D.OffsetDateTime; l: D.LocalDateTime; d: D.CivilDate; part: Bytes.Range; at: INTEGER;
+
+  PROCEDURE Wrong(text: STRING; place: INTEGER);
+  BEGIN
+    ASSERT(S.ParseDate(text, d, at) = D.InvalidDate); ASSERT(at = place);
+    ASSERT(S.Parse(text + "T25:00:00Z", t, at) = D.InvalidDate); ASSERT(at = place)
+  END Wrong;
+
+BEGIN
+  Wrong("0000-01-01", 0); Wrong("0000-13-01", 0); Wrong("0001-13-01", 5); Wrong("0001-00-01", 5); Wrong("0001-02-29", 8); Wrong("0004-02-30", 8);
+  (* a wrong hour before zeros that are left out *)
+  ASSERT(S.Parse("2024-01-01T25:00:00.1234567890Z", t, at) = D.InvalidDate); ASSERT(at = 11);
+  part.start := 5; part.count := 6;
+  at := 7; ASSERT(D.Parse("2024-01-01"::bytes, part, t, at) = D.InvalidRange); ASSERT(at = -1);
+  at := 7; ASSERT(D.ParseLocal("2024-01-01"::bytes, part, l, at) = D.InvalidRange); ASSERT(at = -1);
+  at := 7; ASSERT(D.ParseDate("2024-01-01"::bytes, part, d, at) = D.InvalidRange); ASSERT(at = -1)
+END Places;
+
+PROCEDURE Descriptions;
+VAR i, k: INTEGER;
+BEGIN
+  FOR i := D.Ok TO D.Overflow DO
+    ASSERT(S.Describe(i) # S.Describe(-1)); FOR k := 0 TO i - 1 DO ASSERT(S.Describe(k) # S.Describe(i)) END
+  END;
+  ASSERT((S.Describe(D.Ok) = "no error") & (S.Describe(D.InvalidDate) = "there is no such day or time"));
+  ASSERT(S.Describe(D.Syntax)
+         = "it is not in the expected form: 2024-03-01T09:30:00Z for a moment, 2024-03-01T09:30 for a local time, 2024-03-01 for a date")
+END Descriptions;
+
+(* ---- Seeded moments and texts ---- *)
+
+PROCEDURE Pick(VAR r: Random.State; bound: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN ASSERT(Random.Below(r, bound, n))
+RETURN n
+END Pick;
+
+PROCEDURE Equal(t: D.OffsetDateTime; m: R.Moment): BOOLEAN;
+RETURN Same(t.date, m.year, m.month, m.day) & (t.hour = m.hour) & (t.minute = m.minute) & (t.second = m.second)
+       & (t.nanos = m.nanos) & (t.offsetMinutes = m.offset) & (t.offsetUnknown = m.unknown)
+END Equal;
+
+PROCEDURE Make(VAR r: Random.State; VAR m: R.Moment);
+VAR k, zeros: INTEGER;
+BEGIN
+  R.Civil(Pick(r, 3652059) - 719162, m.year, m.month, m.day);
+  m.hour := Pick(r, 24); m.minute := Pick(r, 60); m.second := Pick(r, 60); m.offset := 0; m.unknown := FALSE;
+  m.nanos := 0;
+  IF Pick(r, 2) = 0 THEN m.nanos := Pick(r, 1000000000); zeros := Pick(r, 9); FOR k := 1 TO zeros DO m.nanos := m.nanos DIV 10 * 10 END END;
+  k := Pick(r, 4); IF k = 0 THEN m.unknown := TRUE ELSIF k < 3 THEN m.offset := Pick(r, 2879) - 1439 END
+END Make;
+
+(* The same moment through Unix time, and dates that are some days and months away. *)
+PROCEDURE Sums(VAR r: Random.State; t: D.OffsetDateTime; m: R.Moment);
+VAR u: D.OffsetDateTime; d: D.CivilDate; days, want, s, n, status, y, mo, da: INTEGER;
+BEGIN
+  days := R.Days(m.year, m.month, m.day); want := days * 86400 + (m.hour * 60 + m.minute - m.offset) * 60 + m.second;
+  ASSERT(D.ToUnix(t, s, n) = D.Ok); ASSERT((s = want) & (n = m.nanos));
+  IF (s >= -62135596800) & (s < 253402300800) THEN ASSERT(D.FromUnix(s, n, u) = D.Ok) ELSE u := t END; ASSERT(D.AtOffset(u, m.offset, u) = D.Ok); ASSERT(~u.offsetUnknown); u.offsetUnknown := m.unknown; ASSERT(Equal(u, m));
+  n := Pick(r, 800000) - 400000; status := D.AddDays(t.date, n, d);
+  IF (days + n < -719162) OR (days + n > 2932896) THEN ASSERT(status = D.Overflow)
+  ELSE R.Civil(days + n, y, mo, da); ASSERT((status = D.Ok) & Same(d, y, mo, da)) END;
+  n := Pick(r, 2000) - 1000; status := D.AddMonths(t.date, n, d); y := m.year; mo := m.month; da := m.day;
+  WHILE n > 0 DO INC(mo); IF mo = 13 THEN mo := 1; INC(y) END; DEC(n) END;
+  WHILE n < 0 DO DEC(mo); IF mo = 0 THEN mo := 12; DEC(y) END; INC(n) END;
+  IF (y < 1) OR (y > 9999) THEN ASSERT(status = D.Overflow)
+  ELSE IF da > R.Length(y, mo) THEN da := R.Length(y, mo) END; ASSERT(status = D.Ok); ASSERT(Same(d, y, mo, da)) END
+END Sums;
+
+PROCEDURE Damaged(VAR r: Random.State; text: STRING): STRING;
+CONST Marks = "0123456789::..-++-TZtz 6°İ";
+VAR at, cut: INTEGER; digit: BOOLEAN; left, right: STRING;
+BEGIN
+  at := Pick(r, LEN(text) + 1); cut := Pick(r, 3); IF cut > LEN(text) - at THEN cut := LEN(text) - at END;
+  digit := (Pick(r, 2) = 0) & (at < LEN(text)); IF digit THEN digit := (text[at] >= "0") & (text[at] <= "9") END;
+  IF digit THEN cut := 1 END;
+  ASSERT(Text.Substr(text, 0, at, left) & Text.Substr(text, at + cut, LEN(text) - at - cut, right));
+  IF digit THEN left := left + STR(Marks[Pick(r, 10)])
+  ELSIF Pick(r, 5) # 0 THEN left := left + STR(Marks[Pick(r, LEN(Marks))]) END;
+  IF Pick(r, 5) = 0 THEN left := left + STR(Marks[Pick(r, 10)]) + STR(Marks[Pick(r, 10)]) END
+RETURN left + right
+END Damaged;
+
+(* From a STRING, and from the middle of an array. *)
+PROCEDURE Read(text: STRING): INTEGER;
+VAR m: R.Moment; t: D.OffsetDateTime; d: D.CivilDate; data: BYTES; src: ARRAY 100 OF BYTE; part: Bytes.Range; status, place, at, i: INTEGER;
+BEGIN
+  data := Text.Encode(text); part.start := 9; part.count := LEN(data); FOR i := 0 TO 99 DO src[i] := 48 END;
+  FOR i := 0 TO LEN(data) - 1 DO src[9 + i] := data[i] END;
+  status := R.Read(text, 19, m, place);
+  t.hour := 77; ASSERT(S.Parse(text, t, at) = status); ASSERT(at = place);
+  IF status = D.Ok THEN ASSERT(Equal(t, m)) ELSE ASSERT((t.hour = 77) & (t.date.year = 0)) END;
+  ASSERT(D.Parse(src, part, t, at) = status); IF place >= 0 THEN INC(place, 9) END; ASSERT(at = place);
+  status := R.Read(text, 10, m, place);
+  d.year := 77; ASSERT(S.ParseDate(text, d, at) = status); ASSERT(at = place);
+  IF status = D.Ok THEN ASSERT(Same(d, m.year, m.month, m.day)) ELSE ASSERT(Same(d, 77, 0, 0)) END;
+  ASSERT(D.ParseDate(src, part, d, at) = status); IF place >= 0 THEN INC(place, 9) END; ASSERT(at = place)
+RETURN R.Read(text, 19, m, place)
+END Read;
+
+(* The same text where a time without an offset is expected, from a STRING and from the middle of an array. *)
+PROCEDURE Bare(text: STRING; VAR seen: ARRAY OF INTEGER);
+VAR m: R.Moment; t: D.LocalDateTime; data: BYTES; src: ARRAY 100 OF BYTE; part: Bytes.Range; status, place, at, i: INTEGER;
+BEGIN
+  data := Text.Encode(text); part.start := 9; part.count := LEN(data); FOR i := 0 TO 99 DO src[i] := 48 END;
+  FOR i := 0 TO LEN(data) - 1 DO src[9 + i] := data[i] END;
+  status := R.ReadLocal(text, m, place); INC(seen[status]);
+  t.hour := 77; ASSERT(S.ParseLocal(text, t, at) = status); ASSERT(at = place);
+  IF status = D.Ok THEN
+    ASSERT(Same(t.date, m.year, m.month, m.day) & (t.hour = m.hour) & (t.minute = m.minute) & (t.second = m.second) & (t.nanos = m.nanos))
+  ELSE ASSERT((t.hour = 77) & (t.date.year = 0)) END;
+  ASSERT(D.ParseLocal(src, part, t, at) = status); IF place >= 0 THEN INC(place, 9) END; ASSERT(at = place)
+END Bare;
+
+(* All nine digits, zeros after them, and sometimes one digit more. *)
+PROCEDURE Long(VAR r: Random.State; m: R.Moment): STRING;
+VAR text, tail: STRING; i, zeros: INTEGER;
+BEGIN
+  text := R.Show(m); ASSERT(Text.Substr(text, 19, LEN(text) - 19, tail) & Text.Substr(text, 0, 19, text));
+  i := 0; IF tail[0] = "." THEN REPEAT INC(i) UNTIL (tail[i] < "0") OR (tail[i] > "9") END;
+  ASSERT(Text.Substr(tail, i, LEN(tail) - i, tail)); text := text + "." + R.Pad(m.nanos, 9);
+  zeros := Pick(r, 40); FOR i := 1 TO zeros DO text := text + "0" END;
+  IF Pick(r, 3) = 0 THEN text := text + STR(CHR(48 + Pick(r, 10))) END
+RETURN text + tail
+END Long;
+
+(* The moment without its offset, whole, cut after the minutes, and damaged. *)
+PROCEDURE CompareLocal(VAR r: Random.State; moment: R.Moment; VAR seen: ARRAY OF INTEGER);
+VAR m: R.Moment; text, long: STRING; t: D.LocalDateTime; at, end: INTEGER;
+BEGIN
+  m := moment; m.unknown := FALSE; m.offset := 0; text := R.Show(m); ASSERT(Text.Substr(text, 0, LEN(text) - 1, text));
+  ASSERT(S.ParseLocal(text, t, at) = D.Ok); ASSERT(S.FormatLocal(t) = text);
+  Bare(text, seen); Bare(Damaged(r, text), seen); Bare(text + "+01:00", seen);
+  long := Long(r, m); Bare(long, seen); end := 19; WHILE (long[end] # "Z") DO INC(end) END; ASSERT(Text.Substr(long, 0, end, long)); Bare(long, seen);
+  IF Pick(r, 9) = 0 THEN ASSERT(Text.Substr(text, 0, 17, long)); Bare(long + "60", seen) END;
+  ASSERT(Text.Substr(text, 0, 16, text)); Bare(text, seen); Bare(Damaged(r, text), seen)
+END CompareLocal;
+
+PROCEDURE Compare(seed, count: INTEGER);
+VAR r: Random.State; m: R.Moment; t: D.OffsetDateTime; text, date: STRING; i, k, at, status: INTEGER; seen, bare: ARRAY 8 OF INTEGER;
+BEGIN
+  Random.Seed(r, seed); FOR i := 0 TO 7 DO seen[i] := 0; bare[i] := 0 END;
+  FOR i := 1 TO count DO
+    Make(r, m); text := R.Show(m);
+    ASSERT(S.Parse(text, t, at) = D.Ok); ASSERT(Equal(t, m) & (at = -1)); ASSERT(S.Format(t) = text);
+    ASSERT(Text.Substr(text, 0, 10, date)); ASSERT(S.FormatDate(t.date) = date); ASSERT(Read(date) = D.Syntax);
+    status := Read(Long(r, m)); INC(seen[status]); ASSERT((status = D.Ok) OR (status = D.PrecisionLoss));
+    Sums(r, t, m); ASSERT(Read(Damaged(r, date)) # D.Ok);  (* no time *)
+    IF Pick(r, 20) = 0 THEN ASSERT(Text.Substr(text, 0, 17, date) & Text.Substr(text, 19, LEN(text) - 19, text)); text := date + "60" + text END;
+    FOR k := 1 TO 3 DO text := Damaged(r, text); INC(seen[Read(text)]) END
+  END;
+  FOR i := 1 TO count DO Make(r, m); CompareLocal(r, m, bare) END;
+  text := Text.FromInt(count) + " moments and " + Text.FromInt(3 * count) + " texts are the same. By status:";
+  FOR i := 0 TO 7 DO text := text + " " + Text.FromInt(seen[i]) END;
+  text := text + ". Without an offset:"; FOR i := 0 TO 7 DO text := text + " " + Text.FromInt(bare[i]) END;
+  ASSERT(Console.PrintLine(text) = IO.Ok);
+  IF count >= 1000 THEN ASSERT((bare[0] > 999) & (bare[2] > 99) & (bare[3] > 99) & (bare[4] > 5) & (bare[5] > 9)) END;
+  IF count >= 1000 THEN ASSERT((seen[0] > 99) & (seen[2] > 99) & (seen[3] > 99) & (seen[4] > 5) & (seen[5] > 9)) END
+END Compare;
+
+PROCEDURE Argument(i, default: INTEGER): INTEGER;
+VAR s: STRING; bad: INTEGER;
+BEGIN IF Process.Argument(i, s) = Process.Ok THEN ASSERT(Text.ParseInt(s, default, bad) = 0) END
+RETURN default
+END Argument;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  IF Argument(1, 0) = 0 THEN Cases.All(Case); ByHand; Spellings; Locals; Places; Descriptions; Cycle; Clocks END;
+  Compare(Argument(0, 20261227), Argument(1, 2000))
+RETURN 0
+END main;
+END Main.

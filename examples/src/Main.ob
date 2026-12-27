@@ -1,0 +1,29 @@
+MODULE Main;
+(* Read a moment, put a week on it, and find the last day of next month. *)
+IMPORT DateTime, DateTime.Strings, IO, IO.Console, Text;
+
+PROCEDURE Print(line: STRING);
+BEGIN ASSERT(Console.PrintLine(line) = IO.Ok)
+END Print;
+
+PROCEDURE Read(text: STRING);
+VAR t: DateTime.OffsetDateTime; seconds, nanos, status, at: INTEGER;
+BEGIN
+  status := Strings.Parse(text, t, at);
+  IF status = DateTime.Ok THEN
+    ASSERT(DateTime.ToUnix(t, seconds, nanos) = DateTime.Ok);
+    Print(text + " is " + Text.FromInt(seconds) + ", day " + Text.FromInt(DateTime.Weekday(t.date)) + " of the week");
+    ASSERT(DateTime.AddDays(t.date, 7, t.date) = DateTime.Ok);
+    Print("A week later it is " + Strings.Format(t))
+  ELSE Print(text + ", character " + Text.FromInt(at) + ": " + Strings.Describe(status)) END
+END Read;
+
+PROCEDURE main(): INTEGER;
+VAR day: DateTime.CivilDate;
+BEGIN
+  Read("2024-03-01T00:15:00+01:00"); Read("2023-02-29T12:00:00Z");
+  ASSERT(DateTime.Date(2024, 1, 31, day) & (DateTime.AddMonths(day, 1, day) = DateTime.Ok));
+  Print("One month after 31 January 2024 is " + Strings.FormatDate(day))
+RETURN 0
+END main;
+END Main.

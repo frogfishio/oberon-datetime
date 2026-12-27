@@ -1,0 +1,19 @@
+MODULE Main;
+(* What time is it now, on a clock that is one hour ahead of UTC? *)
+IMPORT DateTime, DateTime.Strings, IO, IO.Console, Time;
+
+PROCEDURE Now(offsetMinutes: INTEGER; VAR now: DateTime.OffsetDateTime);
+VAR clock: Time.Clock; stamp: Time.Timestamp; ns: INTEGER;
+BEGIN
+  Time.System(clock); Time.Wall(clock, stamp); ns := Time.UnixNanos(stamp);
+  ASSERT(DateTime.FromUnix(ns DIV 1000000000, ns MOD 1000000000, now) = DateTime.Ok);
+  ASSERT(DateTime.AtOffset(now, offsetMinutes, now) = DateTime.Ok)
+END Now;
+
+PROCEDURE main(): INTEGER;
+VAR now: DateTime.OffsetDateTime;
+BEGIN
+  Now(60, now); ASSERT(Console.PrintLine(Strings.Format(now)) = IO.Ok)
+RETURN 0
+END main;
+END Main.

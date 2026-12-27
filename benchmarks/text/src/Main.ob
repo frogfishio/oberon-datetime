@@ -1,0 +1,29 @@
+MODULE Main;
+(* Write moments as text, read them back and turn them into Unix time, as many thousand as the argument says, or 2000. Its CPU time
+   says how fast that is. *)
+IMPORT Bytes, DateTime, IO, IO.Console, Process, Text, Text.Parse;
+
+PROCEDURE Work(thousands: INTEGER): INTEGER;
+VAR t, back: DateTime.OffsetDateTime; text: ARRAY 35 OF BYTE; part: Bytes.Range; i, seconds, wanted, nanos, at, sum: INTEGER;
+BEGIN
+  sum := 0; part.start := 0;
+  FOR i := 0 TO thousands * 1000 - 1 DO
+    wanted := (i * 1000003) MOD 4102444800;                                    (* somewhere from 1970 to 2099 *)
+    ASSERT(DateTime.FromUnix(wanted, i MOD 1000 * 1000000, t) = DateTime.Ok); ASSERT(DateTime.AtOffset(t, i MOD 97 * 15 - 720, t) = DateTime.Ok);
+    part.count := DateTime.Format(t, text);
+    ASSERT(DateTime.Parse(text, part, back, at) = DateTime.Ok);
+    ASSERT(DateTime.ToUnix(back, seconds, nanos) = DateTime.Ok); ASSERT(seconds = wanted);
+    INC(sum, part.count)
+  END
+RETURN sum
+END Work;
+
+PROCEDURE main(): INTEGER;
+VAR argument: STRING; thousands, at: INTEGER;
+BEGIN
+  thousands := 2000;
+  IF Process.Argument(0, argument) = Process.Ok THEN ASSERT(Text.ParseInt(argument, thousands, at) = Parse.Ok) END;
+  ASSERT(Console.PrintLine(Text.FromInt(thousands) + " thousand moments, " + Text.FromInt(Work(thousands)) + " bytes of text") = IO.Ok)
+RETURN 0
+END main;
+END Main.

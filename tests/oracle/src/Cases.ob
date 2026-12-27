@@ -1,0 +1,17 @@
+MODULE Cases;
+(* Examples of RFC 3339, section 5.8, and odd dates. The seconds and the weekday are those of `date -j -u -f` and
+   `date -u -r` of macOS 27.0.1. *)
+TYPE Check* = PROCEDURE (text: STRING; seconds, nanos, weekday: INTEGER);
+
+PROCEDURE All*(check: Check);
+BEGIN
+  check("1985-04-12T23:20:50.52Z", 482196050, 520000000, 5);
+  check("1996-12-19T16:39:57-08:00", 851042397, 0, 4);
+  check("1937-01-01T12:00:27.87+00:20", -1041337173, 870000000, 5);
+  check("0001-01-01T00:00:00Z", -62135596800, 0, 1);
+  check("9999-12-31T23:59:59Z", 253402300799, 0, 5);
+  check("1970-01-01T00:00:00Z", 0, 0, 4);
+  check("1969-12-31T23:59:59.999999999Z", -1, 999999999, 3);
+  check("2024-01-01T00:00:00-00:00", 1704067200, 0, 1)      (* section 4.3: the time in UTC is known *)
+END All;
+END Cases.

@@ -1,0 +1,150 @@
+MODULE Reference;
+(* Dates and texts once more, sharing nothing with the library.
+   Next walks the calendar one day at a time. Days and Civil are the formulas that count from 1 March, so that the leap day
+   is the last of its year. Read goes through a text by the shape "yyyy-mm-ddThh:mm:ss" and names the first thing wrong. *)
+IMPORT Text;
+
+CONST
+  Ok = 0; Syntax = 2; InvalidDate = 3; Unsupported = 4; PrecisionLoss = 5;
+  Shape = "yyyy-mm-ddThh:mm:ss";
+TYPE
+  Moment* = RECORD year*, month*, day*, hour*, minute*, second*, nanos*, offset*: INTEGER; unknown*: BOOLEAN END;
+
+PROCEDURE Length*(year, month: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := 31;
+  IF (month = 4) OR (month = 6) OR (month = 9) OR (month = 11) THEN n := 30
+  ELSIF month = 2 THEN
+    n := 28; IF year MOD 4 = 0 THEN n := 29 END; IF year MOD 100 = 0 THEN n := 28 END; IF year MOD 400 = 0 THEN n := 29 END
+  END
+RETURN n
+END Length;
+
+PROCEDURE Next*(VAR year, month, day: INTEGER);
+BEGIN
+  INC(day);
+  IF day > Length(year, month) THEN day := 1; INC(month); IF month = 13 THEN month := 1; INC(year) END END
+END Next;
+
+PROCEDURE Days*(year, month, day: INTEGER): INTEGER;
+VAR y, m: INTEGER;
+BEGIN
+  y := year; m := month - 3; IF m < 0 THEN INC(m, 12); DEC(y) END
+RETURN 365 * y + y DIV 4 - y DIV 100 + y DIV 400 + (153 * m + 2) DIV 5 + day - 1 - 719468
+END Days;
+
+PROCEDURE Civil*(days: INTEGER; VAR year, month, day: INTEGER);
+VAR era, n, y, m: INTEGER;
+BEGIN
+  n := days + 719468; era := n DIV 146097; n := n MOD 146097;
+  y := (n - n DIV 1460 + n DIV 36524 - n DIV 146096) DIV 365; n := n - (365 * y + y DIV 4 - y DIV 100);
+  m := (5 * n + 2) DIV 153; day := n - (153 * m + 2) DIV 5 + 1; year := era * 400 + y; month := m + 3;
+  IF month > 12 THEN DEC(month, 12); INC(year) END
+END Civil;
+
+PROCEDURE Pad*(n, width: INTEGER): STRING;
+VAR s: STRING;
+BEGIN s := Text.FromInt(n); WHILE LEN(s) < width DO s := "0" + s END
+RETURN s
+END Pad;
+
+PROCEDURE Show*(t: Moment): STRING;
+VAR s: STRING; f, size, unit: INTEGER;
+BEGIN
+  s := Pad(t.year, 4) + "-" + Pad(t.month, 2) + "-" + Pad(t.day, 2) + "T" + Pad(t.hour, 2) + ":" + Pad(t.minute, 2) + ":" + Pad(t.second, 2);
+  IF t.nanos > 0 THEN f := t.nanos; size := 9; WHILE f MOD 10 = 0 DO f := f DIV 10; DEC(size) END; s := s + "." + Pad(f, size) END;
+  IF t.unknown THEN s := s + "-00:00"
+  ELSIF t.offset > 0 THEN s := s + "+" + Pad(t.offset DIV 60, 2) + ":" + Pad(t.offset MOD 60, 2)
+  ELSIF t.offset < 0 THEN unit := -t.offset; s := s + "-" + Pad(unit DIV 60, 2) + ":" + Pad(unit MOD 60, 2)
+  ELSE s := s + "Z" END
+RETURN s
+END Show;
+
+PROCEDURE IsDigit(s: STRING; i: INTEGER): BOOLEAN;
+RETURN (i < LEN(s)) & (s[i] >= "0") & (s[i] <= "9")
+END IsDigit;
+
+PROCEDURE Value(s: STRING; at, size: INTEGER): INTEGER;
+VAR i, n: INTEGER;
+BEGIN n := 0; FOR i := at TO at + size - 1 DO n := 10 * n + ORD(s[i]) - 48 END
+RETURN n
+END Value;
+
+(* What the shape promises up to its place i has been read; is the number that ends there possible? *)
+PROCEDURE Judge(s: STRING; i: INTEGER; VAR t: Moment; VAR at: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := Ok;
+  IF i = 9 THEN
+    t.year := Value(s, 0, 4); t.month := Value(s, 5, 2); t.day := Value(s, 8, 2);
+    IF t.year = 0 THEN status := InvalidDate; at := 0
+    ELSIF (t.month = 0) OR (t.month > 12) THEN status := InvalidDate; at := 5
+    ELSIF (t.day = 0) OR (t.day > Length(t.year, t.month)) THEN status := InvalidDate; at := 8 END
+  ELSIF i = 12 THEN t.hour := Value(s, 11, 2); IF t.hour > 23 THEN status := InvalidDate; at := 11 END
+  ELSIF i = 15 THEN t.minute := Value(s, 14, 2); IF t.minute > 59 THEN status := InvalidDate; at := 14 END
+  ELSIF i = 18 THEN
+    t.second := Value(s, 17, 2); at := 17;
+    IF t.second = 60 THEN status := Unsupported ELSIF t.second > 60 THEN status := InvalidDate END
+  END
+RETURN status
+END Judge;
+
+(* With size 10 a date alone, with 19 a moment. The size is that of the shape used. *)
+PROCEDURE Read*(s: STRING; size: INTEGER; VAR t: Moment; VAR errorAt: INTEGER): INTEGER;
+VAR i, start, status, at, sign, digits: INTEGER;
+BEGIN
+  status := Ok; i := 0; t.nanos := 0; t.offset := 0; t.unknown := FALSE;
+  WHILE (i < size) & (status = Ok) DO
+    IF (Shape[i] >= "a") & IsDigit(s, i) THEN status := Judge(s, i, t, at)
+    ELSIF (i >= LEN(s)) OR (Shape[i] # s[i]) & ~((i = 10) & (s[i] = "t")) OR (Shape[i] >= "a") THEN status := Syntax; at := i END;
+    INC(i)
+  END;
+  IF (status = Ok) & (size = 19) THEN
+    IF (i < LEN(s)) & (s[i] = ".") THEN
+      start := i + 1; i := start; WHILE IsDigit(s, i) DO INC(i) END;
+      at := start + 9; WHILE (at < i) & (s[at] = "0") DO INC(at) END;
+      IF i = start THEN status := Syntax; at := i ELSIF at < i THEN status := PrecisionLoss
+      ELSE digits := i - start; IF digits > 9 THEN digits := 9 END; t.nanos := Value(s, start, digits); FOR start := digits TO 8 DO t.nanos := t.nanos * 10 END END
+    END;
+    IF status # Ok THEN (* that is it *)
+    ELSIF (i < LEN(s)) & ((s[i] = "Z") OR (s[i] = "z")) THEN INC(i)
+    ELSIF (i < LEN(s)) & ((s[i] = "+") OR (s[i] = "-")) THEN
+      sign := 1; IF s[i] = "-" THEN sign := -1 END; INC(i); start := i; status := Syntax; at := i;
+      IF IsDigit(s, i) THEN at := i + 1;
+        IF IsDigit(s, i + 1) THEN
+          IF Value(s, i, 2) > 23 THEN status := InvalidDate; at := i
+          ELSE at := i + 2;
+            IF (i + 2 < LEN(s)) & (s[i + 2] = ":") THEN at := i + 3;
+              IF IsDigit(s, i + 3) THEN at := i + 4;
+                IF IsDigit(s, i + 4) THEN
+                  IF Value(s, i + 3, 2) > 59 THEN status := InvalidDate; at := i + 3 ELSE status := Ok END
+                END
+              END
+            END
+          END
+        END
+      END;
+      IF status = Ok THEN
+        t.offset := sign * (Value(s, i, 2) * 60 + Value(s, i + 3, 2)); t.unknown := (sign < 0) & (t.offset = 0); INC(i, 5)
+      END
+    ELSE status := Syntax; at := i END
+  END;
+  IF (status = Ok) & (i < LEN(s)) THEN status := Syntax; at := i END;
+  errorAt := -1; IF status # Ok THEN errorAt := at END
+RETURN status
+END Read;
+(* Without an offset. What comes before one is read as if it ended in Z, and an offset itself is the first thing wrong. *)
+PROCEDURE ReadLocal*(s: STRING; VAR t: Moment; VAR errorAt: INTEGER): INTEGER;
+VAR status, end: INTEGER; head: STRING;
+BEGIN
+  end := 19; WHILE (end < LEN(s)) & (s[end] # "Z") & (s[end] # "z") & (s[end] # "+") & (s[end] # "-") DO INC(end) END;
+  IF LEN(s) = 16 THEN status := Read(s + ":00Z", 19, t, errorAt)
+  ELSIF end >= LEN(s) THEN status := Read(s + "Z", 19, t, errorAt)
+  ELSE
+    ASSERT(Text.Substr(s, 0, end, head)); status := Read(head + "Z", 19, t, errorAt);
+    IF status = Ok THEN status := Syntax; errorAt := end END
+  END
+RETURN status
+END ReadLocal;
+END Reference.
