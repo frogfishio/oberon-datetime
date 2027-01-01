@@ -5,9 +5,10 @@ dialect = "oberon/07z"
 encoding = "source/utf8"
 description = "Bounded civil dates and fixed-offset timestamps."
 readme = "README.md"
+keywords = ["oberon", "datetime", "calendar", "timestamp"]
 license = "MIT"
 license-files = ["LICENSE"]
-files = ["src/**", "README.md", "LICENSE"]
+files = ["src/**", "README.md", "LICENSE", "LIMITS.md"]
 
 [dependencies]
 "@oberon/stdlib" = "=1.0.0"

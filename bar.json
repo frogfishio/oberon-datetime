@@ -1,32 +1,160 @@
 {
   "format": "oberon.bar/1",
   "promises": [
-    { "id": "CALENDAR", "statement": "Gives the right Unix time for every day of the Gregorian cycle, and for offsets and times before 1970.",
-      "clients": ["self", "demo"], "faults": ["leap", "offset"] },
-    { "id": "PARSE", "statement": "Reads the documented form exactly and names the position of what is wrong.",
-      "clients": ["self"], "faults": ["leap-second", "precision"] },
-    { "id": "FORMAT", "statement": "Writes the shortest exact text, or nothing when it does not fit.",
-      "clients": ["self", "demo"], "faults": ["trailing-zero"] },
-    { "id": "UNKNOWN", "statement": "Keeps an unknown offset apart from UTC.",
-      "clients": ["self"], "faults": ["unknown"] }
+    {
+      "id": "CALENDAR",
+      "statement": "Gives the right Unix time for every day of the Gregorian cycle, and for offsets and times before 1970. Civil dates reject year zero and preserve the previous value on refusal.",
+      "clients": [
+        "self",
+        "demo"
+      ],
+      "faults": [
+        "leap",
+        "offset",
+        "year-zero"
+      ]
+    },
+    {
+      "id": "PARSE",
+      "statement": "Reads the documented form exactly and names the position of what is wrong.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "leap-second",
+        "precision"
+      ]
+    },
+    {
+      "id": "FORMAT",
+      "statement": "Writes the shortest exact text, or nothing when it does not fit.",
+      "clients": [
+        "self",
+        "demo"
+      ],
+      "faults": [
+        "trailing-zero"
+      ]
+    },
+    {
+      "id": "UNKNOWN",
+      "statement": "Keeps an unknown offset apart from UTC.",
+      "clients": [
+        "self"
+      ],
+      "faults": [
+        "unknown"
+      ]
+    }
   ],
   "clients": [
-    { "id": "self", "package": "tests", "profiles": ["debug", "optimized", "heap-free"] },
-    { "id": "demo", "package": "tests", "main": "examples/Main.ob", "profiles": ["debug", "optimized", "heap-free"] }
+    {
+      "id": "self",
+      "package": "tests",
+      "profiles": [
+        "debug",
+        "optimized",
+        "heap-free"
+      ]
+    },
+    {
+      "id": "demo",
+      "package": "tests",
+      "main": "examples/Main.ob",
+      "profiles": [
+        "debug",
+        "optimized",
+        "heap-free"
+      ]
+    }
   ],
   "faults": [
-    { "id": "leap", "file": "src/DateTime.ob", "client": "self",
-      "old": "year MOD 400 = 0", "new": "year MOD 400 # 0", "caught": {"at": "ASSERT(D.Date(2000, 2, 29, date))"} },
-    { "id": "offset", "file": "src/DateTime.ob", "client": "self",
-      "old": "- value.offset*60", "new": "+ value.offset*60", "caught": {"at": "(sec = 1709248500)"} },
-    { "id": "leap-second", "file": "src/DateTime.ob", "client": "self",
-      "old": "IF second = 60 THEN status := Unsupported; errorAt := part.start+17\n      ELSIF", "new": "IF", "caught": {"at": "ASSERT(D.Parse(b, part, t, at) = D.Unsupported)"} },
-    { "id": "precision", "file": "src/DateTime.ob", "client": "self",
-      "old": "IF digits = 9 THEN status := PrecisionLoss; errorAt := p\n        ELSE", "new": "IF digits = 9 THEN INC(p)\n        ELSE", "caught": {"at": "ASSERT(D.Parse(b, part, t, at) = D.PrecisionLoss)"} },
-    { "id": "trailing-zero", "file": "src/DateTime.ob", "client": "self",
-      "old": "WHILE (count > 0) & (fraction[count-1] = 48) DO DEC(count) END", "new": "WHILE (count > 8) & (fraction[count-1] = 48) DO DEC(count) END", "caught": {"at": "ASSERT(n = 22)"} },
-    { "id": "unknown", "file": "src/DateTime.ob", "client": "self",
-      "old": "t.unknown := negative & (v = 0)", "new": "t.unknown := FALSE", "caught": {"at": "= D.UnknownOffset"} }
+    {
+      "id": "leap",
+      "file": "src/DateTime.ob",
+      "client": "self",
+      "old": "year MOD 400 = 0",
+      "new": "year MOD 400 # 0",
+      "caught": {
+        "at": "ASSERT(D.Date(2000, 2, 29, date))"
+      }
+    },
+    {
+      "id": "offset",
+      "file": "src/DateTime.ob",
+      "client": "self",
+      "old": "- value.offset*60",
+      "new": "+ value.offset*60",
+      "caught": {
+        "at": "(sec = 1709248500)"
+      }
+    },
+    {
+      "id": "leap-second",
+      "file": "src/DateTime.ob",
+      "client": "self",
+      "old": "IF second = 60 THEN status := Unsupported; errorAt := part.start+17\n      ELSIF",
+      "new": "IF",
+      "caught": {
+        "at": "ASSERT(D.Parse(b, part, t, at) = D.Unsupported)"
+      }
+    },
+    {
+      "id": "precision",
+      "file": "src/DateTime.ob",
+      "client": "self",
+      "old": "IF digits = 9 THEN status := PrecisionLoss; errorAt := p\n        ELSE",
+      "new": "IF digits = 9 THEN INC(p)\n        ELSE",
+      "caught": {
+        "at": "ASSERT(D.Parse(b, part, t, at) = D.PrecisionLoss)"
+      }
+    },
+    {
+      "id": "trailing-zero",
+      "file": "src/DateTime.ob",
+      "client": "self",
+      "old": "WHILE (count > 0) & (fraction[count-1] = 48) DO DEC(count) END",
+      "new": "WHILE (count > 8) & (fraction[count-1] = 48) DO DEC(count) END",
+      "caught": {
+        "at": "ASSERT(n = 22)"
+      }
+    },
+    {
+      "id": "unknown",
+      "file": "src/DateTime.ob",
+      "client": "self",
+      "old": "t.unknown := negative & (v = 0)",
+      "new": "t.unknown := FALSE",
+      "caught": {
+        "at": "= D.UnknownOffset"
+      }
+    },
+    {
+      "id": "year-zero",
+      "file": "src/DateTime.ob",
+      "client": "self",
+      "old": "(year >= 1) & (year <= 9999)",
+      "new": "(year >= 0) & (year <= 9999)",
+      "caught": {
+        "at": "ASSERT(~D.Date(0, 1, 1, date))"
+      }
+    }
   ],
-  "example": { "package": "examples", "main": "examples/Main.ob", "profile": "heap-free" }
+  "example": {
+    "package": "examples",
+    "main": "examples/src/Main.ob",
+    "profile": "optimized"
+  },
+  "jobs": [
+    {
+      "id": "offset",
+      "ask": "Parse 2024-03-01T00:15:00+01:00 and 2024-02-29T23:15:00Z, confirm they denote the same Unix seconds and nanoseconds, and print same when they do.",
+      "expect": "same"
+    },
+    {
+      "id": "unknown",
+      "ask": "Parse 2024-01-01T00:00:00-00:00, try converting to Unix time, and print unknown when the offset is unknown.",
+      "expect": "unknown"
+    }
+  ]
 }

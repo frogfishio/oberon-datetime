@@ -1,12 +1,7 @@
-# DateTime · current scope
+# DateTime
 
-The original [plan](evidence/archive/TODO.md) is preserved. The 0.1.0 candidate
-covers proleptic Gregorian dates, explicit fixed-offset timestamps, normalized
-formatting and Unix seconds plus nanoseconds.
+Time zones, leap-second tables and locale remain separate scopes.
 
-- [x] Exercise 400-year calendar cycle, leap centuries, pre-epoch fractions,
-  offset crossings, unknown offset, precision and atomic output mutations.
-- [x] Verify the local capsule and installed heap-free consumer with a cold
-  frozen restore against the pinned stdlib.
-- [ ] Defer time-zone databases, leap-second policy, locale and timers to
-  separate scopes and explicit consumers.
+## Oberon Patterns review
+
+The parser follows the live prefix and trial cursor in the bytes handbook: it validates the caller range before parsing into a local value, committing only on success. Format builds its complete result before copying to caller storage, allowing a short-buffer retry without partial output. The client checks both preservation and retry. No new pattern is proposed.

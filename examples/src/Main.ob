@@ -1,0 +1,18 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+MODULE Main;
+IMPORT D := DateTime, Bytes, IO, Console := IO.Console;
+
+PROCEDURE main(): INTEGER;
+VAR text: ARRAY 32 OF CHAR; input, output: ARRAY 40 OF BYTE;
+    part: Bytes.Range; value: D.OffsetDateTime; i, n, at, sent: INTEGER;
+BEGIN
+  text := "2024-03-01T00:15:00+01:00";
+  i := 0; WHILE text[i] # 0X DO input[i] := ORD(text[i]); INC(i) END;
+  part.start := 0; part.count := i;
+  ASSERT(D.Parse(input, part, value, at) = D.Ok);
+  n := D.Format(value, output); ASSERT(n = 25);
+  output[n] := 10; part.count := n + 1;
+  ASSERT((Console.WriteAllRange(Console.Stdout, output, part, sent) = IO.Ok) & (sent = part.count))
+RETURN 0 END main;
+END Main.

@@ -1,18 +1,24 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
 MODULE DateTime;
 IMPORT Bytes;
 
 CONST Ok* = 0; InvalidRange* = 1; Syntax* = 2; InvalidDate* = 3;
       Unsupported* = 4; PrecisionLoss* = 5; UnknownOffset* = 6; Overflow* = 7;
 TYPE
+  (** A validated Gregorian date; an uninitialized value is invalid. *)
   CivilDate* = RECORD year, month, day: INTEGER; valid: BOOLEAN END;
+  (** A validated timestamp and explicit offset, copyable by value. *)
   OffsetDateTime* = RECORD
     date: CivilDate; hour, minute, second, nanos, offset: INTEGER;
     unknown, valid: BOOLEAN
   END;
 
+(* Determine whether a Gregorian year is a leap year. *)
 PROCEDURE Leap(year: INTEGER): BOOLEAN;
 RETURN (year MOD 4 = 0) & ((year MOD 100 # 0) OR (year MOD 400 = 0)) END Leap;
 
+(* Return the number of days in a Gregorian month, or zero for an invalid month. *)
 PROCEDURE Days(year, month: INTEGER): INTEGER;
 VAR n: INTEGER;
 BEGIN
@@ -23,6 +29,7 @@ BEGIN
   ELSE n := 0 END
 RETURN n END Days;
 
+(** Validate a date, preserving result on failure. LIMITS.md#calendar-and-timestamp-profile *)
 PROCEDURE Date*(year, month, day: INTEGER; VAR result: CivilDate): BOOLEAN;
 VAR d: CivilDate; ok: BOOLEAN;
 BEGIN
@@ -31,6 +38,7 @@ BEGIN
   IF ok THEN d.year := year; d.month := month; d.day := day; d.valid := TRUE; result := d END
 RETURN ok END Date;
 
+(* Read a fixed count of decimal digits, identifying the first missing or invalid byte. *)
 PROCEDURE Digits(src: ARRAY OF BYTE; VAR p: INTEGER; end, count: INTEGER;
                  VAR n, at: INTEGER): BOOLEAN;
 VAR i, value: INTEGER; ok: BOOLEAN;
@@ -44,6 +52,7 @@ BEGIN
   IF ok THEN n := value END
 RETURN ok END Digits;
 
+(* Consume the required separator or identify the first missing or invalid byte. *)
 PROCEDURE Separator(src: ARRAY OF BYTE; VAR p: INTEGER; end, expected: INTEGER; VAR at: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -53,6 +62,7 @@ BEGIN
   ELSE INC(p); ok := TRUE END
 RETURN ok END Separator;
 
+(** Parse a timestamp; errorAt is an absolute byte position. LIMITS.md#calendar-and-timestamp-profile *)
 PROCEDURE Parse*(src: ARRAY OF BYTE; part: Bytes.Range;
                  VAR result: OffsetDateTime; VAR errorAt: INTEGER): INTEGER;
 VAR t: OffsetDateTime; d: CivilDate; p, end, status, y, m, day, h, minute, second, oh, om, v, digits, start: INTEGER;
@@ -119,9 +129,11 @@ BEGIN
   END
 RETURN status END Parse;
 
+(* Append two decimal digits at the current output position. *)
 PROCEDURE Two(VAR out: ARRAY OF BYTE; VAR p: INTEGER; n: INTEGER);
 BEGIN out[p] := 48+n DIV 10; out[p+1] := 48+n MOD 10; INC(p, 2) END Two;
 
+(** Write normalized timestamp atomically; return its length or -1. LIMITS.md#calendar-and-timestamp-profile *)
 PROCEDURE Format*(value: OffsetDateTime; VAR dst: ARRAY OF BYTE): INTEGER;
 VAR out: ARRAY 35 OF BYTE; fraction: ARRAY 9 OF BYTE;
     p, n, i, offset, count, result: INTEGER;
@@ -157,6 +169,7 @@ BEGIN
   END
 RETURN result END Format;
 
+(** Convert a known offset to Unix seconds and nanoseconds. *)
 PROCEDURE ToUnix*(value: OffsetDateTime; VAR seconds, nanos: INTEGER): INTEGER;
 VAR year, month, days, sec, status: INTEGER;
 BEGIN
